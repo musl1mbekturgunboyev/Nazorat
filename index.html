@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FamilyTracker - Ota-ona paneli</title>
+
+<!-- Leaflet (OpenStreetMap) -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: Arial, sans-serif; background: #0D1117; color: #E6EDF3; height: 100vh; display: flex; flex-direction: column; }
+
+  .header {
+    background: #161B22;
+    padding: 10px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #30363D;
+  }
+  .header h1 { font-size: 18px; color: #58A6FF; }
+
+  .info-bar {
+    background: #161B22;
+    padding: 8px 16px;
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid #30363D;
+  }
+  .info-item { font-size: 13px; color: #E6EDF3; }
+  .info-item span { color: #3FB950; font-weight: bold; }
+
+  #map { flex: 1; }
+
+  .controls {
+    background: #161B22;
+    padding: 8px 16px;
+    display: flex;
+    gap: 8px;
+    border-top: 1px solid #30363D;
+    flex-wrap: wrap;
+  }
+
+  button {
+    padding: 8px 16px;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: bold;
+  }
+  .btn-blue { background: #1F6FEB; color: white; }
+  .btn-orange { background: #FF6B00; color: white; }
+  .btn-red { background: #DA3633; color: white; }
+  .btn-green { background: #238636; color: white; }
+
+  .status-dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: #3FB950;
+    display: inline-block;
+    margin-right: 6px;
+    animation: pulse 1.5s infinite;
+  }
+  .status-dot.offline { background: #DA3633; animation: none; }
+
+  @keyframes pulse {
+    0% { opacity: 1; }
+    50% { opacity: 0.4; }
+    100% { opacity: 1; }
+  }
+
+  .battery-low { color: #DA3633 !important; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>👨‍👧 FamilyTracker</h1>
+  <div style="font-size:13px;">
+    <span class="status-dot" id="statusDot"></span>
+    <span id="statusText">Ulanmoqda...</span>
+  </div>
+</div>
+
+<div class="info-bar">
+  <div class="info-item">📍 Joylashuv: <span id="infoLocation">---</span></div>
+  <div class="info-item">🚗 Tezlik: <span id="infoSpeed">---</span></div>
+  <div class="info-item">🔋 Batareya: <span id="infoBattery">---</span></div>
+  <div class="info-item">🕐 Oxirgi: <span id="infoTime">---</span></div>
+</div>
+
+<div id="map"></div>
+
+<div class="controls">
+  <button class="btn-blue" onclick="showHistory()">🗺️ Marshrut tarixi</button>
+  <button class="btn-orange" id="btnDanger" onclick="toggleDangerZone()">⚠️ Xavfli zona belgilash</button>
+  <button class="btn-red" onclick="clearHistory()">🗑️ Marshrut tozalash</button>
+  <button class="btn-green" onclick="centerOnChild()">🎯 Farzandga qaytish</button>
+</div>
+
+<script>
+// Firebase sozlash
+const firebaseConfig = {
+  databaseURL: "https://familytracker-aa03a-default-rtdb.firebaseio.com"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+// Xarita
+const map = L.map('map').setView([41.2995, 69.2401], 12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '© OpenStreetMap'
+}).addTo(map);
+
+let childMarker = null;
+let dangerCircle = null;
+let historyPolyline = null;
+let currentLat = 0, currentLng = 0;
+let dangerZoneMode = false;
+let lastSeen = null;
+
+// Farzand ikonkasi
+const childIcon = L.divIcon({
+  html: '👦',
+  iconSize: [30, 30],
+  className: 'child-icon'
+});
+
+// Firebase dan joylashuv tinglash
+db.ref('child/location').on('value', (snap) => {
+  const data = snap.val();
+  if (!data) return;
+
+  currentLat = data.lat;
+  currentLng = data.lng;
+  const speed = data.speed ? data.speed.toFixed(1) : '0';
+  const time = data.time || '---';
+
+  // Info bar
+  document.getElementById('infoLocation').textContent = `${data.lat.toFixed(4)}, ${data.lng.toFixed(4)}`;
+  document.getElementById('infoSpeed').textContent = `${speed} km/h`;
+  document.getElementById('infoTime').textContent = time;
+
+  // Status
+  document.getElementById('statusDot').className = 'status-dot';
+  document.getElementById('statusText').textContent = 'Online';
+
+  // Xaritada marker
+  if (childMarker) {
+    childMarker.setLatLng([currentLat, currentLng]);
+  } else {
+    childMarker = L.marker([currentLat, currentLng], {icon: childIcon})
+      .addTo(map)
+      .bindPopup(`<b>Farzandim</b><br>${time}`);
+    map.setView([currentLat, currentLng], 15);
+  }
+
+  childMarker.getPopup().setContent(`<b>Farzandim</b><br>${time}<br>${speed} km/h`);
+
+  // Xavfli zona tekshirish
+  if (dangerCircle) {
+    const center = dangerCircle.getLatLng();
+    const dist = map.distance([currentLat, currentLng], center);
+    if (dist < 500) {
+      showAlert('OGOHLANTIRISH! Farzandingiz xavfli zonaga kirdi!');
+    }
+  }
+
+  lastSeen = Date.now();
+});
+
+// Batareya
+db.ref('child/battery').on('value', (snap) => {
+  const battery = snap.val();
+  if (battery === null) return;
+  const el = document.getElementById('infoBattery');
+  el.textContent = `${battery}%`;
+  if (battery < 20) {
+    el.className = 'battery-low';
+    showAlert(`Farzand batareyasi kam: ${battery}%`);
+  } else {
+    el.className = '';
+  }
+});
+
+// Marshrut tarixi
+function showHistory() {
+  db.ref('child/history').limitToLast(100).once('value', (snap) => {
+    const points = [];
+    snap.forEach(child => {
+      const d = child.val();
+      if (d.lat && d.lng) points.push([d.lat, d.lng]);
+    });
+    if (historyPolyline) map.removeLayer(historyPolyline);
+    if (points.length > 1) {
+      historyPolyline = L.polyline(points, {color: '#1F6FEB', weight: 4}).addTo(map);
+      map.fitBounds(historyPolyline.getBounds());
+      alert(`${points.length} ta joylashuv ko'rsatildi`);
+    } else {
+      alert('Marshrut tarixi yo\'q');
+    }
+  });
+}
+
+// Marshrut tozalash
+function clearHistory() {
+  if (historyPolyline) {
+    map.removeLayer(historyPolyline);
+    historyPolyline = null;
+  }
+}
+
+// Farzandga qaytish
+function centerOnChild() {
+  if (currentLat && currentLng) {
+    map.setView([currentLat, currentLng], 16);
+  }
+}
+
+// Xavfli zona
+function toggleDangerZone() {
+  dangerZoneMode = !dangerZoneMode;
+  const btn = document.getElementById('btnDanger');
+  if (dangerZoneMode) {
+    btn.textContent = '❌ Bekor qilish';
+    btn.style.background = '#DA3633';
+    map.getContainer().style.cursor = 'crosshair';
+    alert('Xaritada xavfli zona markazini bosing (500m radius)');
+  } else {
+    btn.textContent = '⚠️ Xavfli zona belgilash';
+    btn.style.background = '#FF6B00';
+    map.getContainer().style.cursor = '';
+  }
+}
+
+map.on('click', (e) => {
+  if (!dangerZoneMode) return;
+  if (dangerCircle) map.removeLayer(dangerCircle);
+  dangerCircle = L.circle([e.latlng.lat, e.latlng.lng], {
+    radius: 500,
+    color: 'red',
+    fillColor: '#f03',
+    fillOpacity: 0.2
+  }).addTo(map).bindPopup('Xavfli zona (500m)').openPopup();
+
+  // Firebase ga saqlash
+  db.ref('dangerZone').set({ lat: e.latlng.lat, lng: e.latlng.lng });
+
+  dangerZoneMode = false;
+  document.getElementById('btnDanger').textContent = '⚠️ Xavfli zona belgilash';
+  document.getElementById('btnDanger').style.background = '#FF6B00';
+  map.getContainer().style.cursor = '';
+  alert('Xavfli zona belgilandi!');
+});
+
+// Ogohlantirish
+function showAlert(msg) {
+  const existing = document.getElementById('alertBox');
+  if (existing) existing.remove();
+  const div = document.createElement('div');
+  div.id = 'alertBox';
+  div.style.cssText = 'position:fixed;top:80px;left:50%;transform:translateX(-50%);background:#DA3633;color:white;padding:12px 24px;border-radius:8px;font-weight:bold;z-index:9999;';
+  div.textContent = '🚨 ' + msg;
+  document.body.appendChild(div);
+  setTimeout(() => div.remove(), 5000);
+}
+
+// Offline tekshirish
+setInterval(() => {
+  if (lastSeen && Date.now() - lastSeen > 60000) {
+    document.getElementById('statusDot').className = 'status-dot offline';
+    document.getElementById('statusText').textContent = 'Offline';
+  }
+}, 10000);
+</script>
+</body>
+</html>
